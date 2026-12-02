@@ -4,14 +4,29 @@ from libcloudphxx import lgrngn
 from parcel_common import lognormal, sum_of_lognormals, _Chem_g_id, _Chem_a_id, _stats
 
 
+def _lnrd_range(n_of_lnrd):
+  """Width of the ln(rd) range in which n(ln(rd)) exceeds a fixed fraction of its maximum.
+  For a single lognormal mode it is proportional to ln(gstdev), independent of the fraction."""
+  lnrd = np.linspace(np.log(1e-14), np.log(1e-3), 10000) # same search bounds as in libcloudph++
+  n = np.array([n_of_lnrd(x) for x in lnrd])
+  above = np.nonzero(n >= n.max() * 1e-10)[0]
+  return max(above[-1] - above[0], 1) * (lnrd[1] - lnrd[0])
+
+
+def _split_sd_conc(n_of_lnrds, sd_conc):
+  """Split the total sd_conc between distributions proportionally to their ln(rd) ranges,
+  like libcloudph++ did when sd_conc was common to all distributions."""
+  rngs = [_lnrd_range(f) for f in n_of_lnrds]
+  return [max(1, int(r / sum(rngs) * sd_conc + 0.5)) for r in rngs]
+
+
 def _micro_init(aerosol, opts, state):
   """Initialize the lagrangian microphysics scheme"""
 
   # lagrangian scheme options
   opts_init = lgrngn.opts_init_t()
-  for opt in ["dt", "sd_conc", "chem_rho", "sstp_cond","ice_switch","time_dep_ice_nucl"]:
+  for opt in ["dt", "chem_rho", "sstp_cond","ice_switch","time_dep_ice_nucl"]:
     setattr(opts_init, opt, opts[opt])
-  opts_init.n_sd_max = opts_init.sd_conc
   if opts["rng_seed"] is not None:
       opts_init.rng_seed = int(opts["rng_seed"])
 
@@ -19,13 +34,17 @@ def _micro_init(aerosol, opts, state):
   opts_init.const_p = False
 
   # read in the initial aerosol size distribution
-  dry_distros = {}
+  keys, n_of_lnrds = [], []
   for name, dct in aerosol.items(): # loop over kappas
     lognormals = []
     for i in range(len(dct["mean_r"])):
       lognormals.append(lognormal(dct["mean_r"][i], dct["gstdev"][i], dct["n_tot"][i]))
-    dry_distros[(float(dct["kappa"]), float(dct["sol_frac"]))] = sum_of_lognormals(lognormals)
-  opts_init.dry_distros = dry_distros
+    keys.append((float(dct["kappa"]), float(dct["sol_frac"])))
+    n_of_lnrds.append(sum_of_lognormals(lognormals))
+  # the number of SDs is defined per distribution: (kappa, soluble_fraction, sd_conc, sd_const_multi)
+  sd_concs = _split_sd_conc(n_of_lnrds, opts["sd_conc"])
+  opts_init.dry_distros = {key + (sd_conc, 0) : fun for key, sd_conc, fun in zip(keys, sd_concs, n_of_lnrds)}
+  opts_init.n_sd_max = sum(sd_concs)
 
   # better resolution for the SD tail
   if opts["large_tail"]:
