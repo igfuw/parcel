@@ -9,6 +9,9 @@ def _lnrd_range(n_of_lnrd):
   For a single lognormal mode it is proportional to ln(gstdev), independent of the fraction."""
   lnrd = np.linspace(np.log(1e-14), np.log(1e-3), 10000) # same search bounds as in libcloudph++
   n = np.array([n_of_lnrd(x) for x in lnrd])
+  if not n.max() > 0:
+    # e.g. a mode so narrow that it falls between the grid points; libcloudph++ cannot resolve it either
+    raise ValueError("aerosol size distribution is zero at all probed radii (mode too narrow?)")
   above = np.nonzero(n >= n.max() * 1e-10)[0]
   return max(above[-1] - above[0], 1) * (lnrd[1] - lnrd[0])
 
@@ -16,8 +19,20 @@ def _lnrd_range(n_of_lnrd):
 def _split_sd_conc(n_of_lnrds, sd_conc):
   """Split the total sd_conc between distributions proportionally to their ln(rd) ranges,
   like libcloudph++ did when sd_conc was common to all distributions."""
+  if sd_conc < len(n_of_lnrds):
+    raise ValueError("sd_conc smaller than the number of aerosol distributions, each distribution needs at least one SD")
   rngs = [_lnrd_range(f) for f in n_of_lnrds]
-  return [max(1, int(r / sum(rngs) * sd_conc + 0.5)) for r in rngs]
+  # largest remainder method, so that the counts sum up to sd_conc
+  quotas = [r / sum(rngs) * sd_conc for r in rngs]
+  cnts = [int(q) for q in quotas]
+  for i in sorted(range(len(quotas)), key=lambda i: cnts[i] - quotas[i])[:sd_conc - sum(cnts)]:
+    cnts[i] += 1
+  # each distribution gets at least one SD, taken from the one that has the most
+  for i in range(len(cnts)):
+    if cnts[i] == 0:
+      cnts[cnts.index(max(cnts))] -= 1
+      cnts[i] = 1
+  return cnts
 
 
 def _micro_init(aerosol, opts, state):
